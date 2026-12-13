@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from opentelemetry.proto.trace.v1.trace_pb2 import Status
 
 from traceroot_harbor.jobdir import read_job
@@ -85,7 +86,8 @@ def test_lifecycle_phase_spans_and_failed_verifier_details(tmp_path: Path) -> No
     # Verifier is a native TraceRoot SCORER span carrying grade + failure status + metadata
     v_span = by_name["verifier"]
     assert _get(v_span, "traceroot.span.type") == "SCORER"
-    assert v_span.status.code == Status.STATUS_CODE_ERROR
+    # The verifier ran and graded the run: failed checks are an outcome, not a span error.
+    assert v_span.status.code == Status.STATUS_CODE_OK
     assert "no_overpay" in (_get(v_span, "harbor.verifier.failed") or "")
     assert "no_overpay" in (_get(v_span, "output.value") or "")
     v_meta = json.loads(_get(v_span, "traceroot.span.metadata"))
@@ -120,3 +122,57 @@ def test_passing_verifier_and_symlink_safety(tmp_path: Path) -> None:
     v_span = next(s for s in _spans(built) if s.name == "verifier")
     assert v_span.status.code == Status.STATUS_CODE_OK
     assert "PASS: all checks ok" in (_get(v_span, "output.value") or "")
+
+
+def _verifier_span_for(tmp_path: Path, trial: dict, *, verifier_ran: bool = True):
+    job_dir = write_job(tmp_path, [trial])
+    trial_dir = job_dir / f"{trial['task']}__0"
+    if verifier_ran:
+        raw = json.loads((trial_dir / "result.json").read_text())
+        raw["verifier"] = {
+            "started_at": "2026-01-01T00:00:29Z",
+            "finished_at": "2026-01-01T00:00:30Z",
+        }
+        (trial_dir / "result.json").write_text(json.dumps(raw))
+    built = build_trace(read_job(job_dir).trials[0])
+    return next(s for s in _spans(built) if s.name == "verifier")
+
+
+def test_zero_reward_without_failed_list_is_not_a_verifier_error(tmp_path: Path) -> None:
+    v_span = _verifier_span_for(
+        tmp_path, {"task": "pay-rent", "rewards": {"reward": 0, "task_completion": 0}}
+    )
+    assert v_span.status.code == Status.STATUS_CODE_OK
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        "VerifierTimeoutError",
+        "VerifierOutputParseError",
+        "DownloadVerifierDirError",
+        "RewardFileNotFoundError",
+        "RewardFileEmptyError",
+        "AddTestsDirError",
+    ],
+)
+def test_verifier_exception_marks_verifier_span_error(tmp_path: Path, exc: str) -> None:
+    # A reward is present, so only the exception (not the no-reward rule) can mark ERROR.
+    v_span = _verifier_span_for(
+        tmp_path, {"task": "pay-rent", "exc": exc, "rewards": {"reward": 0}}
+    )
+    assert v_span.status.code == Status.STATUS_CODE_ERROR
+    assert v_span.status.message == exc
+
+
+def test_non_verifier_exception_leaves_verifier_span_ok(tmp_path: Path) -> None:
+    v_span = _verifier_span_for(
+        tmp_path, {"task": "pay-rent", "exc": "AgentTimeoutError", "rewards": {"reward": 0}}
+    )
+    assert v_span.status.code == Status.STATUS_CODE_OK
+
+
+def test_verifier_that_ran_without_reward_marks_span_error(tmp_path: Path) -> None:
+    v_span = _verifier_span_for(tmp_path, {"task": "pay-rent", "valid": False})
+    assert v_span.status.code == Status.STATUS_CODE_ERROR
+    assert v_span.status.message == "verifier produced no usable reward"
