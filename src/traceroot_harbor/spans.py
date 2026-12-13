@@ -160,21 +160,25 @@ def _append_lifecycle_spans(rs: ResourceSpans, root: Span, trial: Trial) -> None
             v_start,
             _dt_to_ns(v_window[1]) if v_window and v_window[1] else v_start,
         )
-        v_status = Status(code=Status.STATUS_CODE_OK)
         failed_list = (
             trial.verifier_grade.get("failed")
             if isinstance(trial.verifier_grade, dict)
             else None
         )
-        if isinstance(failed_list, list) and failed_list:
+        # ERROR means the verifier itself broke, not that the agent failed the task.
+        # A graded run with failed checks is a successful verifier run: the outcome lives
+        # in the scores and in harbor.verifier.failed below.
+        verifier_exceptions = [t for t in trial.exception_types if "verifier" in t.lower()]
+        v_status = Status(code=Status.STATUS_CODE_OK)
+        if verifier_exceptions:
             v_status = Status(
                 code=Status.STATUS_CODE_ERROR,
-                message=("failed: " + ", ".join(str(x) for x in failed_list))[:300],
+                message=", ".join(verifier_exceptions)[:300],
             )
-        elif trial.rewards and all(v <= 0 for v in trial.rewards.values()):
+        elif v_window is not None and (trial.rewards is None or trial.rewards_unusable):
             v_status = Status(
                 code=Status.STATUS_CODE_ERROR,
-                message="verifier returned 0 reward",
+                message="verifier produced no usable reward",
             )
         out_parts: list[str] = []
         if trial.verifier_grade is not None:
