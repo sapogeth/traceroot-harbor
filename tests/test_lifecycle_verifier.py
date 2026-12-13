@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from opentelemetry.proto.trace.v1.trace_pb2 import Status
 
 from traceroot_harbor.jobdir import read_job
@@ -144,12 +145,31 @@ def test_zero_reward_without_failed_list_is_not_a_verifier_error(tmp_path: Path)
     assert v_span.status.code == Status.STATUS_CODE_OK
 
 
-def test_verifier_exception_marks_verifier_span_error(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "exc",
+    [
+        "VerifierTimeoutError",
+        "VerifierOutputParseError",
+        "DownloadVerifierDirError",
+        "RewardFileNotFoundError",
+        "RewardFileEmptyError",
+        "AddTestsDirError",
+    ],
+)
+def test_verifier_exception_marks_verifier_span_error(tmp_path: Path, exc: str) -> None:
+    # A reward is present, so only the exception (not the no-reward rule) can mark ERROR.
     v_span = _verifier_span_for(
-        tmp_path, {"task": "pay-rent", "exc": "VerifierTimeoutError", "valid": False}
+        tmp_path, {"task": "pay-rent", "exc": exc, "rewards": {"reward": 0}}
     )
     assert v_span.status.code == Status.STATUS_CODE_ERROR
-    assert "VerifierTimeoutError" in v_span.status.message
+    assert v_span.status.message == exc
+
+
+def test_non_verifier_exception_leaves_verifier_span_ok(tmp_path: Path) -> None:
+    v_span = _verifier_span_for(
+        tmp_path, {"task": "pay-rent", "exc": "AgentTimeoutError", "rewards": {"reward": 0}}
+    )
+    assert v_span.status.code == Status.STATUS_CODE_OK
 
 
 def test_verifier_that_ran_without_reward_marks_span_error(tmp_path: Path) -> None:

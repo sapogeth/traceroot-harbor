@@ -35,6 +35,14 @@ OP = "gen_ai.operation.name"
 TOKEN_KEYS = (TOK_PROMPT, TOK_COMPLETION, TOK_TOTAL, TOK_CACHE, TOK_CACHE_WRITE)
 COST_TOLERANCE = 1e-7
 _MAX_ATTR_CHARS = 10240
+# Harbor's verifier exceptions whose names do not contain "verifier" (harbor/verifier/verifier.py).
+_VERIFIER_EXCEPTION_TYPES = frozenset(
+    {"AddTestsDirError", "RewardFileNotFoundError", "RewardFileEmptyError"}
+)
+
+
+def _is_verifier_exception(exception_type: str) -> bool:
+    return exception_type in _VERIFIER_EXCEPTION_TYPES or "verifier" in exception_type.lower()
 
 
 @dataclass
@@ -168,7 +176,7 @@ def _append_lifecycle_spans(rs: ResourceSpans, root: Span, trial: Trial) -> None
         # ERROR means the verifier itself broke, not that the agent failed the task.
         # A graded run with failed checks is a successful verifier run: the outcome lives
         # in the scores and in harbor.verifier.failed below.
-        verifier_exceptions = [t for t in trial.exception_types if "verifier" in t.lower()]
+        verifier_exceptions = [t for t in trial.exception_types if _is_verifier_exception(t)]
         v_status = Status(code=Status.STATUS_CODE_OK)
         if verifier_exceptions:
             v_status = Status(
